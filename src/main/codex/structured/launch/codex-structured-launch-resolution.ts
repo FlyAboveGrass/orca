@@ -57,6 +57,8 @@ export type CodexStructuredLaunchPartDeps = {
     record: AgentSessionRecord,
     launchDirectory: string
   ) => Promise<AgentSessionAccountHome | null>
+  /** Host account id selected for this launch, when not on WSL. */
+  resolveAccountId?: () => string | null | undefined
   resolveCommand?: (options?: {
     pathEnv?: string | null
     homePath?: string
@@ -132,19 +134,26 @@ async function readCodexStructuredInvocation(
 
 /** The host compares this with the selection to move an idle chat to a newly picked account. */
 export function codexRunAccount(
-  launch: Pick<CodexStructuredLaunch, 'codexHome'>,
+  launch: Pick<CodexStructuredLaunch, 'codexHome' | 'accountId'>,
   relay?: { readonly reattached: boolean; readonly rebuilt?: boolean }
 ): {
   accountHome?: AgentSessionAccountHome
+  accountKey?: string
+  launchedAccountId?: string
   reattached?: true
 } {
   const reattached = relay?.reattached === true || relay?.rebuilt === true
   if (reattached) {
     return { reattached: true }
   }
-  return launch.codexHome
-    ? { accountHome: agentSessionAccountHome(CODEX_STRUCTURED_AGENT, launch.codexHome) }
-    : {}
+  return {
+    ...(launch.codexHome
+      ? { accountHome: agentSessionAccountHome(CODEX_STRUCTURED_AGENT, launch.codexHome) }
+      : {}),
+    ...(launch.accountId
+      ? { accountKey: launch.accountId, launchedAccountId: launch.accountId }
+      : {})
+  }
 }
 
 export function withLaunchModel(
@@ -180,6 +189,8 @@ export function codexStructuredLaunchPart(
     const visuals = await basis.visuals()
     const launchDirectory = await basis.launchDirectory()
     const selectedHome = await deps.prepareLaunchAccountHome?.(record, launchDirectory)
+    const accountId =
+      record.location.wslDistro === null ? (deps.resolveAccountId?.() ?? undefined) : undefined
     const accountHome = selectedHome
       ? requireLegacyAgentSessionAccountHome(selectedHome)
       : recordHome
@@ -249,6 +260,7 @@ export function codexStructuredLaunchPart(
         // Before the user's args: a later -c table replaces this one, so their hooks.state wins.
         args: [...prefixArgs, ...codexOrcaHooksOffArgs(codexHome), ...args, 'app-server'],
         codexHome: accountHome.path,
+        ...(accountId ? { accountId } : {}),
         resumeThreadId,
         ...(supersedeIfUnsaved ? { supersedeIfUnsaved } : {}),
         // Own settings leaves a new thread to config and a resumed thread to its saved policy.

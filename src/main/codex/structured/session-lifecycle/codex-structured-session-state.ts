@@ -44,6 +44,8 @@ export type CodexStructuredLaunch = CodexBotLaunchOptions & {
   args: string[]
   cwd: string
   codexHome: string | null
+  /** Host account id selected for this launch, so same-home account switches are detected. */
+  accountId?: string
   resumeThreadId: string | null
   /** Replace an unsaved thread created by this session; never supersede a proven resume. */
   supersedeIfUnsaved?: boolean
@@ -149,6 +151,8 @@ export type CodexStructuredSessionAdapterDeps = {
   demandModelCatalog?: (sessionId: string, legacy?: boolean) => Promise<unknown>
   /** The host's Suggested prompts setting; off means no `thread/sample` requests. */
   promptSuggestions?: () => boolean
+  /** Current host managed account id, so same-home account switches retire idle children. */
+  resolveLaunchAccountKey?: () => string | null
 }
 
 export type CodexSession = Pick<CodexBotLaunchOptions, 'readOnly' | 'ephemeral'> & {
@@ -310,9 +314,7 @@ export class CodexAcquisitionRegistry {
     }
   }
 
-  get(sessionId: string): CodexAcquisitionAttempt | undefined {
-    return this.attempts.get(sessionId)
-  }
+  get = (sessionId: string): CodexAcquisitionAttempt | undefined => this.attempts.get(sessionId)
 
   deleteIfCurrent(sessionId: string, attempt: CodexAcquisitionAttempt): void {
     if (this.attempts.get(sessionId) === attempt) {
@@ -341,14 +343,10 @@ export class CodexAcquisitionRegistry {
     return stopped
   }
 
-  sessionIds(): IterableIterator<string> {
-    return this.attempts.keys()
-  }
+  sessionIds = (): IterableIterator<string> => this.attempts.keys()
 
   close(): void {
-    for (const attempt of this.attempts.values()) {
-      attempt.historyCatchUp?.abort()
-    }
+    this.attempts.forEach((a) => a.historyCatchUp?.abort())
     this.closing = true
     this.endings.clear()
   }

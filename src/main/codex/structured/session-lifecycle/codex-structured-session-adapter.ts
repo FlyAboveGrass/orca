@@ -341,6 +341,7 @@ export class CodexStructuredSessionAdapter implements SessionAdapter {
     this.teardown.close(input.sessionId)
   hasOwnedAcquisition = (sessionId: string): boolean =>
     this.acquisitions.get(sessionId) !== undefined || this.sessions.has(sessionId)
+  launchAccountKey = (): string | null => this.deps.resolveLaunchAccountKey?.() ?? null
 
   private session = (id: string): CodexSession => requireLiveCodexSession(this.sessions, id)
 }
