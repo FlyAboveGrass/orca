@@ -67,8 +67,9 @@ export async function updateUsageLimitCancel(args: {
   input: { sessionId: string; turnItemId: string; resetsAt: number }
   write: (id: string, cut: { turnItemId: string; resetsAt: number }) => Promise<unknown>
   allowSwitch: boolean
+  onChanged?: (sessionId: string) => void
 }): Promise<void> {
-  const { deps, holds, cold, activeCut, input, write, allowSwitch } = args
+  const { deps, holds, cold, activeCut, input, write, allowSwitch, onChanged } = args
   await deps.serialize(input.sessionId, async () => {
     const read = activeCut(input.sessionId, await cold.read(input.sessionId, true))
     const cut = read && holds.withSwitchReset(input.sessionId, read)
@@ -82,6 +83,7 @@ export async function updateUsageLimitCancel(args: {
       deps.host.usageLimitAutoContinue?.allowSwitchForCut?.(provider, cut.turnEndedAt)
     }
     deps.publish(input.sessionId)
+    onChanged?.(input.sessionId)
   })
 }
 
@@ -92,6 +94,7 @@ export function subscribeUsageLimitSettings(args: {
   onEnabledChanged: () => void
   onDisabled: () => void
   onPublish: () => void
+  onMaybeAccountsChanged?: () => void
 }): (() => void) | undefined {
   let prev = `${args.enabled()}:${args.switchingOn()}`
   return args.subscribe?.(() => {
@@ -107,6 +110,8 @@ export function subscribeUsageLimitSettings(args: {
         args.onDisabled()
       }
       args.onPublish()
+    } else {
+      args.onMaybeAccountsChanged?.()
     }
   })
 }
@@ -136,10 +141,11 @@ export function retainUsageLimitShown(args: {
 export async function publishScheduledUsageLimits(
   deps: UsageLimitSweepDeps,
   cold: UsageLimitColdCuts,
-  activeCut: (id: string, read: HostUsageLimitCut | null) => HostUsageLimitCut | null
+  activeCut: (id: string, read: HostUsageLimitCut | null) => HostUsageLimitCut | null,
+  ids: Iterable<string> = deps.sessions.keys()
 ): Promise<void> {
-  for (const id of deps.sessions.keys()) {
-    const cut = await cold.readForSweep(id)
+  for (const id of ids) {
+    const cut = deps.sessions.has(id) ? await cold.readForSweep(id) : 'unreadable'
     if (cut !== 'unreadable' && activeCut(id, cut)) {
       deps.publish(id)
     }
@@ -177,6 +183,7 @@ export async function runUsageLimitContinueSweep(args: {
   cold: UsageLimitColdCuts
   attempts: Map<string, Attempt>
   restarts: Map<string, Restart>
+  inFlightSends?: Set<string>
   candidates: Iterable<string>
   scopedIds?: ReadonlySet<string>
   activeCut: (id: string, read: HostUsageLimitCut | null) => HostUsageLimitCut | null
@@ -186,18 +193,25 @@ export async function runUsageLimitContinueSweep(args: {
   eligible: (id: string, cut: HostUsageLimitCut) => cut is Cut
   publishScheduled: () => Promise<void>
   onContinued?: (id: string) => void
-}): Promise<{ movedAny: boolean; discardedAttribution: boolean }> {
-  const { deps, holds, cold, attempts, restarts, candidates, scopedIds, activeCut } = args
+  onDeferredSwitchWake?: (ids: ReadonlySet<string>) => void
+}): Promise<{
+  movedAny: boolean
+  movedProviders: ReadonlySet<string>
+  discardedIds: readonly string[]
+}> {
+  const { deps, holds, cold, attempts, restarts, inFlightSends, candidates, scopedIds, activeCut } =
+    args
   const { noteLimitReached, noteLimitedCut, continuable, eligible, publishScheduled } = args
   holds.beginPass(deps.now())
   const automatic = deps.accountSwitch?.begin(
     (id, cut) => holds.withSwitchReset(id, cut).resetFromSwitch === true,
-    scopedIds
+    scopedIds,
+    args.onDeferredSwitchWake
   )
   const due: { id: string; cut: Cut; at: number }[] = []
-  let discardedAttribution = false
+  const discardedIds: string[] = []
   for (const id of candidates) {
-    if (!deps.sessions.has(id) && !cold.has(id)) {
+    if ((!deps.sessions.has(id) && !cold.has(id)) || inFlightSends?.has(id)) {
       continue
     }
     const rawRead = await cold.readForSweep(id)
@@ -212,12 +226,12 @@ export async function runUsageLimitContinueSweep(args: {
         automatic?.collect(id, read)
       }
       if (!(await holds.attribute(id, deps.host, read, deps.now()))) {
-        discardedAttribution = true
+        discardedIds.push(id)
       }
     } else {
       holds.clearManualWake(id)
     }
-    noteLimitedCut(id, read?.signedOut ? null : read)
+    noteLimitedCut(id, read)
     const cut = read && holds.withSwitchReset(id, read)
     if (!cut || attempts.get(id)?.identity !== attemptIdentity(cut)) {
       attempts.delete(id)
@@ -251,25 +265,18 @@ export async function runUsageLimitContinueSweep(args: {
         }
       }
     }
-    if (!cut || !continuable(id, cut) || attempt?.unconfirmed || (attempt?.count ?? 0) >= 5) {
-      if (read && deps.accountSwitch?.isSwitchedPending(id, read)) {
-        await deps.accountSwitch.releaseSwitched(
-          id,
-          read,
-          read.signedOut ? 'signed_out_onward' : 'not_continued'
-        )
-      }
-      continue
-    }
-    holds.askForRelaunchRoom(id, cut, deps.now())
-    if (!eligible(id, cut)) {
-      if (read && deps.accountSwitch?.isSwitchedPending(id, read)) {
-        await deps.accountSwitch.releaseSwitched(
-          id,
-          read,
-          read.signedOut ? 'signed_out_onward' : 'not_continued'
-        )
-      }
+    const releaseNotContinued = () =>
+      read && deps.accountSwitch?.isSwitchedPending(id, read)
+        ? deps.accountSwitch.releaseSwitched(
+            id,
+            read,
+            read.signedOut ? 'signed_out_onward' : 'not_continued'
+          )
+        : undefined
+    const blocked =
+      !cut || !continuable(id, cut) || attempt?.unconfirmed || (attempt?.count ?? 0) >= 5
+    if (blocked || (holds.askForRelaunchRoom(id, cut, deps.now()), !eligible(id, cut))) {
+      await releaseNotContinued()
       continue
     }
     const retryAt =
@@ -281,21 +288,19 @@ export async function runUsageLimitContinueSweep(args: {
       await deps.accountSwitch.releaseSwitched(id, read)
     }
   }
-  const movedAny = (await automatic?.apply()) === true
-  if (scopedIds) {
-    for (const id of scopedIds) {
-      if (deps.sessions.has(id)) {
-        deps.publish(id)
-      }
-    }
-  } else {
-    await publishScheduled()
+  const applied = (await automatic?.apply()) ?? {
+    movedAny: false,
+    movedProviders: new Set<string>()
   }
+  await (scopedIds
+    ? Promise.resolve(scopedIds.forEach((id) => deps.sessions.has(id) && deps.publish(id)))
+    : publishScheduled())
   await sendDueUsageLimitContinues({
     due,
     deps,
     restarts,
+    inFlightSends,
     send: (id, cut) => sendSwitchedUsageLimitContinue({ ...args, id, cut })
   })
-  return { movedAny, discardedAttribution }
+  return { ...applied, discardedIds }
 }

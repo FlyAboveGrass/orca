@@ -39,11 +39,15 @@ export class ClaudeAccountService {
     return this.mutations.person(operation)
   }
   private readonly renameListeners = new Set<() => void>()
-  private readonly selectionListeners = new Set<(committed: () => boolean) => void>()
+  private readonly selectionListeners = new Set<
+    (committed: () => boolean, details?: { automatic?: boolean }) => void
+  >()
   /** Bumped whenever the saved selection settles: taken effect, or failed and restored. */
   private selectionRevision = 0
   /** A select or remove is running, so the saved selection may not have taken effect yet. */
   private selectionPending = false
+  /** True while the active selection change is an automatic host switch. */
+  private selectionAutomatic = false
   /** A check found the selection pending and stood down; whatever settles it rechecks. */
   private selectionRecheckOwed = false
   /** A failed change could not restore the earlier selection either: no check may act on what is
@@ -226,8 +230,9 @@ export class ClaudeAccountService {
 
   selectHostAccountIfIdle(accountId: string, beforeCommit: (stillIdle: () => boolean) => void) {
     return this.mutations.automaticSwitchIfIdle((stillIdle) =>
-      this.trackSelection(() =>
-        this.selection.select(accountId, { runtime: 'host' }, () => beforeCommit(stillIdle))
+      this.trackSelection(
+        () => this.selection.select(accountId, { runtime: 'host' }, () => beforeCommit(stillIdle)),
+        true
       )
     )
   }
@@ -250,15 +255,16 @@ export class ClaudeAccountService {
    *  client made it, and again when a select fails and the earlier selection is restored. The account
    *  may be the same again. `committed` is false while another select or remove runs (whose end then
    *  tells listeners again) and once a later selection takes effect. */
-  onSelectionApplied(listener: (committed: () => boolean) => void): () => void {
+  onSelectionApplied(
+    listener: (committed: () => boolean, details?: { automatic?: boolean }) => void
+  ): () => void {
     this.selectionListeners.add(listener)
-    return () => {
-      this.selectionListeners.delete(listener)
-    }
+    return () => void this.selectionListeners.delete(listener)
   }
 
-  private async trackSelection<T>(change: () => Promise<T>): Promise<T> {
+  private async trackSelection<T>(change: () => Promise<T>, automatic = false): Promise<T> {
     this.selectionPending = true
+    this.selectionAutomatic = automatic
     try {
       return await change()
     } finally {
@@ -266,6 +272,7 @@ export class ClaudeAccountService {
       if (this.selectionPending && !this.selectionRouteUnknown) {
         this.selectionSettled('unchanged')
       }
+      this.selectionAutomatic = false
     }
   }
 
@@ -273,17 +280,15 @@ export class ClaudeAccountService {
   private selectionSettled(outcome: ClaudeSelectionOutcome): void {
     if (outcome === 'unknown') {
       // Stays pending: every check stands down until a later change settles and tells them again.
-      this.selectionRouteUnknown = true
+      this.selectionRouteUnknown = this.selectionRecheckOwed = true
       this.selectionRevision += 1
-      this.selectionRecheckOwed = true
       return
     }
-    this.selectionPending = false
-    this.selectionRouteUnknown = false
+    const automatic = this.selectionAutomatic && !this.selectionRecheckOwed
+    this.selectionPending = this.selectionAutomatic = this.selectionRouteUnknown = false
     if (outcome === 'moved') {
       this.selectionRevision += 1
     } else if (!this.selectionRecheckOwed) {
-      // Nothing changed and no check stood down: earlier notifications stay committed.
       return
     }
     this.selectionRecheckOwed = false
@@ -295,18 +300,18 @@ export class ClaudeAccountService {
       }
       return this.selectionRevision === revision
     }
+    const details = automatic ? { automatic: true } : undefined
     for (const listener of this.selectionListeners) {
       try {
-        listener(committed)
+        listener(committed, details)
       } catch (error) {
         console.warn('[claude-accounts] A selection listener failed:', error)
       }
     }
   }
 
-  getRuntimeConfigDir(target?: ClaudeAccountSelectionTarget): string {
-    return this.runtimeAuth.getRuntimeConfigDir(target)
-  }
+  getRuntimeConfigDir = (target?: ClaudeAccountSelectionTarget): string =>
+    this.runtimeAuth.getRuntimeConfigDir(target)
 
   private signInHidden(
     request: ClaudeSignInRequest,

@@ -9,6 +9,7 @@ import type { AttachedOwner } from './structured-agent-session-attach-flow'
 import type { StructuredAgentSessionAttachContext } from './structured-agent-session-attach-context'
 import type { StructuredAgentSessionProviderChild } from '../host/structured-agent-session-host-types'
 import type { DeferredStructuredAgentSessionEventSink } from '../journal-ingress/structured-agent-session-event-sink'
+import { providerRelayReattached } from '../../../provider-relay/app-provider-relays'
 import { indexProviderChild } from '../host/structured-agent-session-provider-child'
 import { noteStructuredAgentSessionProviderStarted } from '../startup/structured-agent-session-provider-started'
 import type { StructuredAgentSessionStartupAttempt } from '../startup/structured-agent-session-startup-attempt-contract'
@@ -88,6 +89,17 @@ export async function publishAttachedChild(
   const accountHome = owner === 'acquired' ? bound.accountHome : current?.accountHome
   const accountKey = owner === 'acquired' ? bound.accountKey : current?.accountKey
   const startedFor = owner === 'acquired' ? input.startedFor : current?.startedFor
+  const record = owner === 'acquired' ? context.deps.store.getRecord(sessionId) : null
+  const reattachedStart =
+    owner === 'acquired' && providerRelayReattached(sessionId)
+      ? record?.lease.ownerProcess?.processStartTimeMs
+      : null
+  const launchedAt =
+    typeof reattachedStart === 'number' && reattachedStart > 0 ? reattachedStart : context.now()
+  const floor = record
+    ? context.deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)?.after()
+    : undefined
+  const manualSwitchFloor = floor !== undefined && Number.isFinite(floor) ? floor : undefined
   const child =
     owner === 'acquired'
       ? {
@@ -97,6 +109,8 @@ export async function publishAttachedChild(
           catalogSource: attempt.catalogSource,
           heldSends: () => context.deps.adapter.heldSends?.(sessionId),
           exitObservation: eventSink.exitObservation,
+          launchedAt,
+          ...(manualSwitchFloor === undefined ? {} : { manualSwitchFloor }),
           ...(startedFor === undefined ? {} : { startedFor }),
           ...(permissionMode === undefined ? {} : { permissionMode }),
           ...(accountHome === undefined ? {} : { accountHome }),

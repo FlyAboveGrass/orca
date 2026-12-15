@@ -56,16 +56,26 @@ export function createAccountSwitchController(
   const UNCHANGED_SKIP_MS = 300_000
   const FAILURE_SKIP_MS = 60_000
   const skipped = new Map<AutomaticSwitchProvider, { stamp: string; until: number }>()
-  const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
+  const inFlightAdapters = new Set<AutomaticSwitchAdapter>()
+  const deferredByAdapter = new Map<AutomaticSwitchAdapter, Set<string>>()
   const notes = createAutomaticSwitchNoteWriter(host, (id) => isUsageLimitChatOpen(store, id), warn)
+  const verdicts = createAccountSwitchVerdicts(context, reobserveTurnEnd, warn, readLoadedCut)
   const begin = (
     isMovedBySwitch: (id: string, cut: HostUsageLimitCut) => boolean,
-    scopedSessionIds?: ReadonlySet<string>
+    scopedSessionIds?: ReadonlySet<string>,
+    onDeferredWake?: (ids: ReadonlySet<string>) => void
   ) => {
     const active = verdicts.active
     const fallback = () =>
       verdicts.hasPending()
-        ? { collect: () => {}, apply: () => verdicts.releasePending(scopedSessionIds) }
+        ? {
+            collect: () => {},
+            apply: () =>
+              verdicts.releasePending(scopedSessionIds).then(() => ({
+                movedAny: false,
+                movedProviders: new Set<AutomaticSwitchProvider>()
+              }))
+          }
         : undefined
     const adapters = auto?.automaticSwitchAdapters
     if (!adapters?.size || !active()) {
@@ -83,16 +93,16 @@ export function createAccountSwitchController(
     }
     const pendingAtStart = verdicts.snapshotPending()
     const cuts = new Map<AutomaticSwitchProvider, AutomaticAccountSwitchCut[]>()
-    let acquireCommit:
-      | { id: string; provider: AutomaticSwitchProvider; signal?: AbortSignal }
-      | undefined
-    const isCurrent = ({ id, record, cut }: AutomaticAccountSwitchCut) => {
+    const isCurrentFor = (
+      { id, record, cut }: AutomaticAccountSwitchCut,
+      acquireCommit?: { id: string; signal?: AbortSignal }
+    ) => {
       const live = record ? store.getRecord(id) : null
       return (
         record !== undefined &&
         active() &&
         !verdicts.cancelling(id, cut) &&
-        (acquireCommit?.provider !== record.provider || !acquireCommit.signal?.aborted) &&
+        !acquireCommit?.signal?.aborted &&
         live !== null &&
         live.provider === record.provider &&
         live.location.executionHostId === record.location.executionHostId &&
@@ -132,7 +142,7 @@ export function createAccountSwitchController(
           verdicts.cancelling,
           after
         )
-        if (entry?.record && isCurrent(entry)) {
+        if (entry?.record && isCurrentFor(entry)) {
           const list = cuts.get(entry.record.provider) ?? []
           list.push(entry)
           cuts.set(entry.record.provider, list)
@@ -143,15 +153,24 @@ export function createAccountSwitchController(
         const released = new Set<string>()
         const deferredKeys = new Set<string>()
         const processedKeys = new Set<string>()
+        const movedProviders = new Set<AutomaticSwitchProvider>()
         let movedAny = false
-        for (const { provider, adapter, cuts: batch } of switchBatches(adapters, cuts)) {
+        const runBatch = async ({
+          provider,
+          adapter,
+          cuts: batch
+        }: ReturnType<typeof switchBatches>[number]) => {
+          let acquireCommit: { id: string; signal?: AbortSignal } | undefined
+          const isCurrent = (entry: AutomaticAccountSwitchCut) => isCurrentFor(entry, acquireCommit)
           const currentAfter = adapter.after()
           const candidates = batch.filter(
             (candidate) => candidate.cut.turnEndedAt > currentAfter && isCurrent(candidate)
           )
           if (!candidates.length || !active()) {
-            skipped.delete(provider)
-            continue
+            if (!scopedSessionIds) {
+              skipped.delete(provider)
+            }
+            return
           }
           const candidateKeys = candidates.map((c) => automaticSwitchCutIdentity(c.id, c.cut))
           const now = context.now()
@@ -165,14 +184,23 @@ export function createAccountSwitchController(
           const prior = skipped.get(provider)
           if (prior && prior.stamp === stamp && now < prior.until) {
             record()
-            continue
+            return
+          }
+          if (!adapter.idle() || inFlightAdapters.has(adapter)) {
+            candidateKeys.forEach((key) => deferredKeys.add(key))
+            if (inFlightAdapters.has(adapter)) {
+              const queued = deferredByAdapter.get(adapter) ?? new Set<string>()
+              candidates.forEach((c) => queued.add(c.id))
+              deferredByAdapter.set(adapter, queued)
+            }
+            return
           }
           const commitAtCut = <T>(trigger: AutomaticAccountSwitchCut, run: () => Promise<T>) =>
             context.serialize(trigger.id, async () => {
               const guard = adapter.holdsAcquire
                 ? context.acquireAborts.begin(trigger.id)
                 : undefined
-              acquireCommit = { id: trigger.id, provider, signal: guard?.signal }
+              acquireCommit = { id: trigger.id, signal: guard?.signal }
               try {
                 const read = await (context.sessions.has(trigger.id)
                   ? readLoadedCut(trigger.id)
@@ -194,18 +222,25 @@ export function createAccountSwitchController(
                 acquireCommit = undefined
               }
             })
-          if (!adapter.idle()) {
-            candidateKeys.forEach((key) => deferredKeys.add(key))
-            continue
-          }
           let failed = false
-          const result = await adapter
-            .switch({ provider, hostId: store.hostId, cuts: candidates, isCurrent, commitAtCut })
-            .catch((error) => {
-              failed = true
-              warn(error)
-              return undefined
-            })
+          let result: Awaited<ReturnType<AutomaticSwitchAdapter['switch']>>
+          inFlightAdapters.add(adapter)
+          try {
+            result = await adapter
+              .switch({ provider, hostId: store.hostId, cuts: candidates, isCurrent, commitAtCut })
+              .catch((error) => {
+                failed = true
+                warn(error)
+                return undefined
+              })
+          } finally {
+            inFlightAdapters.delete(adapter)
+            const queued = deferredByAdapter.get(adapter)
+            deferredByAdapter.delete(adapter)
+            if (queued?.size && active()) {
+              onDeferredWake?.(queued)
+            }
+          }
           const moved = result && !('reasons' in result) ? result : undefined
           const decided = takeDeferredSwitchCuts(result, candidates, candidateKeys, deferredKeys)
           trackChatAccountSwitchAttempt(provider, store.hostId, decided, result, failed)
@@ -217,7 +252,10 @@ export function createAccountSwitchController(
               : true
           if (moved) {
             const movedList = moved.handled?.length ? moved.handled : [moved]
-            movedAny ||= movedList.some((c) => !verdicts.wasSwitched(c.id, c.cut))
+            if (movedList.some((c) => !verdicts.wasSwitched(c.id, c.cut))) {
+              movedAny = true
+              adapters.forEach((reg, key) => reg === adapter && movedProviders.add(key))
+            }
             skipped.delete(provider)
             record(moved)
             if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
@@ -233,12 +271,21 @@ export function createAccountSwitchController(
             verdicts.recordCandidates(decided, undefined, isMovedBySwitch, processedKeys, released)
           }
         }
+        await Promise.all(switchBatches(adapters, cuts).map(runBatch))
         await verdicts.reconcilePass(pendingAtStart, processedKeys, deferredKeys, released, {
           scopedSessionIds
         })
-        return movedAny
+        return { movedAny, movedProviders }
       }
     }
   }
-  return { ...verdicts, begin }
+  return {
+    ...verdicts,
+    clear: () => {
+      deferredByAdapter.clear()
+      skipped.clear()
+      verdicts.clear()
+    },
+    begin
+  }
 }

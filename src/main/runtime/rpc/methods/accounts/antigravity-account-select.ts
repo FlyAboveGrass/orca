@@ -101,7 +101,12 @@ export async function applyAntigravityAccountSelection(
   if (target.runtime === 'host' && (repairingHost || switched.previous !== undefined)) {
     // Retire pooled servers BEFORE notifying selection listeners so idle chats on drained pre-repair
     // servers (including B-labelled ones) release in the single selection sweep without duplicate scans.
-    retireAgySharedServers(repairingHost ? 'all' : { exceptAccountKey: accountId })
+    // Automatic switches preserve already-bound live servers while routing new acquisitions to current.
+    retireAgySharedServers(
+      repairingHost
+        ? 'all'
+        : { exceptAccountKey: accountId, ...(guard ? { preserveLive: true } : {}) }
+    )
   }
   const verified =
     target.runtime === 'host'

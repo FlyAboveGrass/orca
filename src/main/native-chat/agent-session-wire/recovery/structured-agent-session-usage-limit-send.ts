@@ -157,9 +157,10 @@ export async function sendDueUsageLimitContinues(args: {
   due: { id: string; cut: UsageLimitContinueSendCut; at: number }[]
   deps: Pick<UsageLimitContinueDeps, 'agentBusy' | 'hasLiveAgent' | 'now'>
   restarts: Map<string, UsageLimitRestart>
+  inFlightSends?: Set<string>
   send: (id: string, cut: UsageLimitContinueSendCut) => Promise<void>
 }): Promise<void> {
-  const { due, deps, restarts, send } = args
+  const { due, deps, restarts, inFlightSends, send } = args
   due.sort((a, b) => a.at - b.at || a.cut.resetsAt - b.cut.resetsAt)
   const now = deps.now()
   for (const [id, restart] of restarts) {
@@ -173,10 +174,13 @@ export async function sendDueUsageLimitContinues(args: {
       restart.idleSince = idleSince
     }
   }
-  let sent = 0
+  const admitted: { id: string; cut: UsageLimitContinueSendCut }[] = []
   for (const next of due) {
-    if (sent >= USAGE_LIMIT_CONTINUE_SENDS_PER_PASS) {
+    if (admitted.length >= USAGE_LIMIT_CONTINUE_SENDS_PER_PASS) {
       break
+    }
+    if (inFlightSends?.has(next.id)) {
+      continue
     }
     if (deps.agentBusy && !deps.hasLiveAgent?.(next.id) && !restarts.has(next.id)) {
       if (restarts.size >= USAGE_LIMIT_CONTINUE_MAX_RESTARTS) {
@@ -185,7 +189,14 @@ export async function sendDueUsageLimitContinues(args: {
       // Taken before the send: acceptance can precede delivery.
       restarts.set(next.id, { at: now })
     }
-    await send(next.id, next.cut)
-    sent += 1
+    inFlightSends?.add(next.id)
+    admitted.push(next)
   }
+  await Promise.all(
+    admitted.map((next) =>
+      send(next.id, next.cut).finally(() => {
+        inFlightSends?.delete(next.id)
+      })
+    )
+  )
 }

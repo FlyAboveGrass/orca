@@ -4,9 +4,13 @@
 
 import { getOptionalEmailAccountInlineLabel } from '../../shared/agent-accounts/managed-account-display-names'
 
-type SelectionChangedListener = (committed: () => boolean) => void
+type SelectionChangedListener = (
+  committed: () => boolean,
+  details?: { automatic?: boolean }
+) => void
 type Vault = {
   selectedAccountId: string | null
+  pendingAutomaticSelection?: string
   accounts: readonly {
     id: string
     email: string | null
@@ -44,6 +48,8 @@ export class AgyAccountSelection {
   private stuck: string | null = null
   // A selection whose native drift repair wrote the credential but failed readback before cleanup ran.
   private pendingRepair: { accountId: string; from: string | null } | null = null
+  // Tracks the target written in `pendingAutomaticSelection` so its commit carries automatic origin.
+  private pendingAutomaticSelection: string | null = null
 
   /** How the selection is read before anything noted it. */
   readWith(read: () => Promise<unknown>): void {
@@ -83,24 +89,24 @@ export class AgyAccountSelection {
       )
     )
     const before = this.selected
+    const automatic =
+      vault.selectedAccountId !== null &&
+      this.pendingAutomaticSelection === vault.selectedAccountId &&
+      vault.pendingAutomaticSelection === undefined
+    this.pendingAutomaticSelection = vault.pendingAutomaticSelection ?? null
     this.selected = vault.selectedAccountId
     if (before !== undefined && before !== vault.selectedAccountId) {
-      this.stuck = null
-      this.pendingRepair = null
+      this.stuck = this.pendingRepair = null
       this.revision += 1
-      this.notify()
+      this.notify(automatic ? { automatic: true } : undefined)
     }
   }
 
   /** Saved credential timestamp for `accountId`, when noted from the vault. */
-  updatedAt(accountId: string): number | undefined {
-    return this.updatedAts.get(accountId)
-  }
+  updatedAt = (accountId: string): number | undefined => this.updatedAts.get(accountId)
 
   /** Monotonic counter bumped on every host selection or login change. */
-  selectionRevision(): number {
-    return this.revision
-  }
+  selectionRevision = (): number => this.revision
 
   /** Marks an account ID as removed while any live tracked invocation still references it. */
   noteRemoved(accountId: string): void {
@@ -356,12 +362,12 @@ export class AgyAccountSelection {
     return this.processCounts.size > (current !== null && this.processCounts.has(current) ? 1 : 0)
   }
 
-  private notify(): void {
+  private notify(details?: { automatic?: boolean }): void {
     const revision = this.revision
     const committed = (): boolean => this.revision === revision
     for (const listener of this.listeners) {
       try {
-        listener(committed)
+        listener(committed, details)
       } catch (error) {
         console.warn('[antigravity] a listener for the selected account failed:', error)
       }

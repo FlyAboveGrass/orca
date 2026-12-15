@@ -131,6 +131,10 @@ export type StructuredAgentSessionProviderChild = StructuredAgentSessionProvider
   readonly accountHome?: AccountHome
   /** The saved account it launched on, when its home can't tell (memory only). */
   readonly accountKey?: string
+  /** Host timestamp (or reattached process start time) for distinguishing later manual switches. */
+  readonly launchedAt?: number
+  /** Provider manual-switch floor captured at acquire time (finite only when auto-switch was on). */
+  readonly manualSwitchFloor?: number
   /** The launch source that may publish observations for this child. */
   readonly catalogSource?: AgentModelCatalogSource
   /** Read adapter-held sends at each decision. */
@@ -249,7 +253,7 @@ export type StructuredAgentSessionHostDeps = {
       accountId: string
     ) => usageLimitAccounts.UsageLimitAccountLabel | undefined
     /** Called when the provider's selected saved account changed; returns the unsubscribe. */
-    subscribeAccounts?: (changed: () => void) => () => void
+    subscribeAccounts?: (changed: (provider?: AgentSessionRecord['provider']) => void) => () => void
     /** Called when the set of providers with an open usage-limited chat changes. */
     setUsageLimitedProviders?: (providers: ReadonlySet<AgentSessionRecord['provider']>) => void
     /** Earliest reset among other cooling-down accounts when switching is on. */

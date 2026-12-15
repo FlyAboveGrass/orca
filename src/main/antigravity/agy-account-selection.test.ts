@@ -122,3 +122,14 @@ it('never waits on an agy whose login no saved account names before putting the 
   foreign.exit()
   expect(restore).toHaveBeenCalledOnce()
 })
+
+it('marks pendingAutomaticSelection commits as automatic and manual selections as non-automatic', () => {
+  const selection = new AgyAccountSelection()
+  const origins: (boolean | undefined)[] = []
+  selection.onChanged((_committed, details) => origins.push(details?.automatic))
+  selection.note(vault('a'))
+  selection.note({ ...vault('a'), pendingAutomaticSelection: 'b' })
+  selection.note(vault('b'))
+  selection.note(vault('a'))
+  expect(origins).toEqual([true, undefined])
+})
