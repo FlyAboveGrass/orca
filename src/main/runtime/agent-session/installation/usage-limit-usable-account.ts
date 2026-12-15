@@ -75,19 +75,19 @@ export function claudeCodexLaunchAccountId(
   return hostSelectionId(provider, settings) ?? HOST_SYSTEM_DEFAULT_USAGE_IDS[provider]
 }
 
-/** Label of the Claude/Codex account currently selected for a host chat, even if cooling down/spent. */
-export function claudeCodexSelectedAccountLabel(
-  record: Pick<AgentSessionRecord, 'provider' | 'location'>,
+/** Prefer the recorded launch over a later selection, even for a spent account. */
+export function claudeCodexLaunchedAccountLabel(
+  record: Pick<AgentSessionRecord, 'provider' | 'location' | 'launchedAccount'>,
   settings: UsableAccountSettings
 ): { label: string } | null {
   const { provider } = record
   if ((provider !== 'claude' && provider !== 'codex') || record.location.wslDistro !== null) {
     return null
   }
-  const activeId = hostSelectionId(provider, settings)
+  const launchedId = record.launchedAccount?.accountId ?? hostSelectionId(provider, settings)
   const accounts =
     (provider === 'claude' ? settings.claudeManagedAccounts : settings.codexManagedAccounts) ?? []
-  const account = activeId !== null ? accounts.find((a) => a.id === activeId) : undefined
+  const account = accounts.find((a) => a.id === launchedId)
   if (!account) {
     return null
   }

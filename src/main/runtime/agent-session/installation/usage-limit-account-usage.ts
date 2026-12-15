@@ -22,7 +22,7 @@ import type { StructuredAgentSessionHostDeps } from '../../../native-chat/agent-
 import {
   activeCooldownStateKey,
   claudeCodexLaunchAccountId,
-  claudeCodexSelectedAccountLabel,
+  claudeCodexLaunchedAccountLabel,
   claudeCodexUsableStartAccount,
   earliestOtherCoolingDownAccountResetAt,
   readCodexLaunchHome,
@@ -109,7 +109,7 @@ export function usageLimitAccountSources(deps: UsageLimitAccountSourceDeps): {
     now?: number
   ) => { label: string } | null
   launchedAccountLabel: (
-    record: Pick<AgentSessionRecord, 'provider' | 'location'>
+    record: Pick<AgentSessionRecord, 'provider' | 'location' | 'launchedAccount'>
   ) => { label: string } | null
 } {
   const ids = new WeakMap<WitnessedSource, number>()
@@ -184,7 +184,7 @@ export function usageLimitAccountSources(deps: UsageLimitAccountSourceDeps): {
     },
     usableStartAccount: (record, now = Date.now()) =>
       claudeCodexUsableStartAccount(record, deps.settings(), deps.rateLimits(), now),
-    launchedAccountLabel: (record) => claudeCodexSelectedAccountLabel(record, deps.settings())
+    launchedAccountLabel: (record) => claudeCodexLaunchedAccountLabel(record, deps.settings())
   }
 }
 /** agy's saved accounts and sign-in methods share one home, so a hold reads which one starts now. */
