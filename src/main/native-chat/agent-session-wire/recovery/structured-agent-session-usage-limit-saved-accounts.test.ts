@@ -279,12 +279,12 @@ it('wires real agyUsageLimitAccounts through StructuredAgentSessionUsageLimitCon
     expect(followLoginChanges).toHaveBeenCalledTimes(1)
     expect(release).not.toHaveBeenCalled()
 
-    // External direct login switch restarts idle agy chats once, ticks immediately, publishes
-    // continueAt === SWITCHED, and tears down the watcher because the cut is no longer blocked.
+    // A direct login frees the watcher but leaves the original reset on the card until send.
     noteAgyDirectLoginChanged()
     expect(onDirectLoginChanged).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(published).toContain('chat-ag'))
-    expect(controller.readState('chat-ag', { ...currentCut, chain: 0 })?.continueAt).toBe(SWITCHED)
+    const state = controller.readState('chat-ag', { ...currentCut, chain: 0 })
+    expect(state?.continueAt ?? state?.resetsAt).toBe(RESETS)
     expect(release).toHaveBeenCalledTimes(1)
 
     // Re-entering a new blocked cut re-attaches; closing the chat tears it down on retainShown.

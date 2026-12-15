@@ -41,10 +41,15 @@ export function resolveUsageLimitReadState(args: {
   }
   const record = deps.host.store.getRecord(id)
   const hold = holds.verdict(id, cut, now)
-  // A usable selection can wake the scheduler, but the card still describes the stopped turn.
+  // The feed needs the real due time to hold a pending automatic continuation.
+  const continuing =
+    deps.accountSwitch?.isMoved(id, cut) && deps.host.usageLimitAutoContinue?.isEnabled()
   return resolvePublishedUsageLimitState({
     cut,
-    hold: holds.usableMoveLabel(id, cut) !== undefined ? { ...hold, resetsAt: cut.resetsAt } : hold,
+    hold:
+      !continuing && holds.usableMoveLabel(id, cut) !== undefined
+        ? { ...hold, resetsAt: cut.resetsAt }
+        : hold,
     cancel: record?.usageLimitContinueCancel,
     attempt: attempts.get(id),
     isEligible: () => eligible(id, cut),
