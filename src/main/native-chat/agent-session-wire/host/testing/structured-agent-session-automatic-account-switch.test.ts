@@ -424,7 +424,7 @@ it('picks up a provider added only through automaticSwitchAdapters without core 
       usageLimitAutoContinue: {
         isAccountSwitchingEnabled: () => true,
         isSupersededRun: () => superseded,
-        isEnabled: () => false,
+        isEnabled: () => true,
         isWorkspaceAsleep: () => false,
         subscribe: () => () => {},
         automaticSwitchAdapters: new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([
@@ -611,7 +611,7 @@ it('writes one in-place Orca reason notice per skip reason, revises in place whe
     }
     const auto = {
       isAccountSwitchingEnabled: () => true,
-      isEnabled: () => false,
+      isEnabled: () => true,
       isWorkspaceAsleep: () => false,
       subscribe: () => () => {},
       automaticSwitchAdapters: new Map<AutomaticSwitchProvider, AutomaticSwitchAdapter>([

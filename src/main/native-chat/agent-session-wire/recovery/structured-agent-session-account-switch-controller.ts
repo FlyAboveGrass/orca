@@ -229,7 +229,11 @@ export function createAccountSwitchController(
             skipped.delete(provider)
             record(moved)
             if (active()) {
-              await notes.writeResult(moved, adapter.label, canNote)
+              if (auto?.isEnabled() === true) {
+                await notes.writeResult(moved, adapter.label, canNote)
+              } else if (moved.skippedReasons?.length) {
+                await notes.writeResult({ reasons: moved.skippedReasons }, adapter.label, canNote)
+              }
             }
           } else {
             if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {

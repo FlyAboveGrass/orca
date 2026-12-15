@@ -22,6 +22,9 @@ import {
 import type { StructuredAgentSessionHost } from './host/structured-agent-session-host'
 import { structuredAgentSessionConversationFence } from './host/structured-agent-session-provider-child'
 import type { HostUsageLimitCut } from './recovery/structured-agent-session-usage-limit-chain'
+import type { AgentSessionRecord } from '../../../shared/agent-session/lifecycle/agent-session-record'
+import type { StructuredAgentSessionAttachContext } from './acquisition/structured-agent-session-attach-context'
+import { sameAccountHome } from './recovery/structured-agent-session-usage-limit-relaunch'
 
 /** Writing the same id again revises the note in place. */
 export async function writeStructuredAgentSessionOrcaNote(
@@ -35,6 +38,71 @@ export async function writeStructuredAgentSessionOrcaNote(
     fence: structuredAgentSessionConversationFence(host.deps.store, sessionId),
     turnScope: AGENT_JOURNAL_THREAD_SCOPE
   })
+}
+
+/** Appends the quiet inline "Moved to <account>." divider only when a new turn actually starts on
+ *  a different account after a usage-limit stop (idempotent per cut). */
+export async function noteUsageLimitAccountMoveOnStart(
+  context: Pick<StructuredAgentSessionAttachContext, 'deps' | 'sessions' | 'subscribers' | 'now'>,
+  sessionId: string,
+  before: AgentSessionRecord['launchedAccount'],
+  startedFor: string
+): Promise<void> {
+  const after = context.deps.store.getRecord(sessionId)
+  const session = context.sessions.get(sessionId)
+  if (
+    !before ||
+    !after?.launchedAccount ||
+    !session ||
+    after.location.wslDistro !== null ||
+    after.launchedAccount.fence === before.fence
+  ) {
+    return
+  }
+  const movedHome = Boolean(
+    before.accountHome &&
+    after.launchedAccount.accountHome &&
+    !sameAccountHome(before.accountHome, after.launchedAccount.accountHome)
+  )
+  const movedId = Boolean(
+    before.accountId !== undefined &&
+    after.launchedAccount.accountId !== undefined &&
+    before.accountId !== after.launchedAccount.accountId
+  )
+  if (!movedHome && !movedId) {
+    return
+  }
+  try {
+    const cut = await session.journal.reads.usageLimitCut({ excludeSubmission: startedFor })
+    if (!cut || cut.signedOut) {
+      return
+    }
+    const auto = context.deps.usageLimitAutoContinue
+    const label =
+      auto?.usableStartAccount?.(after, context.now())?.label?.trim() ||
+      (after.launchedAccount.accountId
+        ? auto?.accountLabel?.(after.provider, after.launchedAccount.accountId)?.label?.trim()
+        : undefined)
+    if (!label) {
+      return
+    }
+    await session.journal.appendItem(
+      { provider: 'orca', clientMessageId: automaticSwitchNoteClientMessageId(cut.turnItemId) },
+      {
+        kind: 'status',
+        text: automaticSwitchMovedToSentence(label),
+        tone: 'notice',
+        presentation: AGENT_SESSION_TURN_NOTICE_PRESENTATION
+      },
+      {
+        fence: structuredAgentSessionConversationFence(context.deps.store, sessionId),
+        turnScope: AGENT_JOURNAL_THREAD_SCOPE
+      }
+    )
+    context.subscribers.publish(sessionId, session.journal)
+  } catch {
+    // Non-fatal: never abort a live turn start if the transcript divider write fails.
+  }
 }
 
 /** Writes one Orca switch notice per cut identity, revising in place only when text changes. */

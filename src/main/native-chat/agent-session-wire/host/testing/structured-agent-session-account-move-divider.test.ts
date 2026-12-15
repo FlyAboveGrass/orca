@@ -1,0 +1,76 @@
+import { expect, it } from 'vitest'
+import { readTestJournalSnapshot } from '../../../agent-session-journal/journal-observation.test-support'
+import {
+  HOST_TEST_NOW as NOW,
+  HOST_TEST_SESSION as SESSION
+} from './structured-agent-session-host-test-data.test-fixture'
+import { createQueuedMessageTestRig } from './structured-agent-session-queued-message-rig.test-fixture'
+import { eventually } from './structured-agent-session-queued-message-rig-provider.test-fixture'
+import { appendUsageLimitedTurn } from './structured-agent-session-usage-limited-turn.test-fixture'
+
+const RESET = NOW + 60 * 60_000
+
+it('leaves transcript untouched on account switch while auto-continue is off, and appends Moved to only when the next turn starts', async () => {
+  const homeA = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-move-divider-a' }
+  const homeB = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-move-divider-b' }
+  let currentHome = homeA
+  const rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    restartable: true,
+    attach: { accountHome: homeA },
+    acquiredAccountHome: () => currentHome,
+    hostDeps: { launchAccountHome: async () => currentHome },
+    now: () => NOW + 1,
+    usageLimitAutoContinue: {
+      isEnabled: () => false,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {},
+      accountWitness: () => currentHome.path,
+      usableStartAccount: () => ({ label: 'Personal Claude' })
+    }
+  })
+  try {
+    const { host, store } = rig
+    const { journal } = await host.conversation(SESSION)
+    await host.setSessionTabVisibility(SESSION, true)
+    await eventually(() =>
+      expect(host.collaboratorsForTests().sessions.get(SESSION)?.child?.phase).toBe('ready')
+    )
+    await appendUsageLimitedTurn(journal, {
+      resetsAt: RESET,
+      fence: store.getRecord(SESSION)!.lease.runtimeFence
+    })
+
+    // Switch accounts with auto-continue off: no divider written, launchedAccount unchanged, limit cut intact.
+    currentHome = homeB
+    await host.usageLimitContinue.tick()
+    const beforeSend = (await readTestJournalSnapshot(journal)).items
+    expect(beforeSend.some((i) => i.body.kind === 'status' && /Moved to/.test(i.body.text))).toBe(
+      false
+    )
+    expect(store.getRecord(SESSION)?.launchedAccount?.accountHome).toEqual(homeA)
+    expect(await journal.reads.usageLimitCut()).not.toBeNull()
+
+    // User sends next message: move commits on turn start, divider lands before the user message, limit cut clears.
+    const sent = rig.send('Keep going on Personal')
+    expect(await sent.result).toMatchObject({ ok: true })
+    await eventually(async () => {
+      const items = (await readTestJournalSnapshot(journal)).items
+      const dividerIndex = items.findIndex(
+        (i) => i.body.kind === 'status' && i.body.text === 'Moved to Personal Claude.'
+      )
+      const userIndex = items.findIndex(
+        (i) =>
+          i.body.kind === 'message' &&
+          i.body.role === 'user' &&
+          i.body.blocks.some((b) => b.type === 'text' && b.text === 'Keep going on Personal')
+      )
+      expect(dividerIndex).toBeGreaterThan(-1)
+      expect(userIndex).toBeGreaterThan(dividerIndex)
+    })
+    expect(store.getRecord(SESSION)?.launchedAccount?.accountHome).toEqual(homeB)
+    expect(await journal.reads.usageLimitCut()).toBeNull()
+  } finally {
+    await rig.dispose()
+  }
+})
