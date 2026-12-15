@@ -74,3 +74,50 @@ it('leaves transcript untouched on account switch while auto-continue is off, an
     await rig.dispose()
   }
 })
+
+it('writes Moved to divider on next turn start even when the target account is cooling down or spent', async () => {
+  const homeA = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-move-divider-cool-a' }
+  const homeB = { variable: 'CLAUDE_CONFIG_DIR', path: '/tmp/claude-move-divider-cool-b' }
+  let currentHome = homeA
+  const rig = await createQueuedMessageTestRig({
+    agent: 'claude',
+    restartable: true,
+    attach: { accountHome: homeA },
+    acquiredAccountHome: () => currentHome,
+    hostDeps: { launchAccountHome: async () => currentHome },
+    now: () => NOW + 1,
+    usageLimitAutoContinue: {
+      isEnabled: () => false,
+      isWorkspaceAsleep: () => false,
+      subscribe: () => () => {},
+      accountWitness: () => currentHome.path,
+      usableStartAccount: () => null,
+      launchedAccountLabel: () => ({ label: 'Cooling Personal Claude' })
+    }
+  })
+  try {
+    const { host, store } = rig
+    const { journal } = await host.conversation(SESSION)
+    await host.setSessionTabVisibility(SESSION, true)
+    await eventually(() =>
+      expect(host.collaboratorsForTests().sessions.get(SESSION)?.child?.phase).toBe('ready')
+    )
+    await appendUsageLimitedTurn(journal, {
+      resetsAt: RESET,
+      fence: store.getRecord(SESSION)!.lease.runtimeFence
+    })
+    currentHome = homeB
+    const sent = rig.send('Force send on cooling account')
+    expect(await sent.result).toMatchObject({ ok: true })
+    await eventually(async () => {
+      const items = (await readTestJournalSnapshot(journal)).items
+      expect(
+        items.some(
+          (i) => i.body.kind === 'status' && i.body.text === 'Moved to Cooling Personal Claude.'
+        )
+      ).toBe(true)
+    })
+  } finally {
+    await rig.dispose()
+  }
+})

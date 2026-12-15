@@ -79,10 +79,11 @@ export async function noteUsageLimitAccountMoveOnStart(
     }
     const auto = context.deps.usageLimitAutoContinue
     const label =
-      auto?.usableStartAccount?.(after, context.now())?.label?.trim() ||
       (after.launchedAccount.accountId
         ? auto?.accountLabel?.(after.provider, after.launchedAccount.accountId)?.label?.trim()
-        : undefined)
+        : undefined) ||
+      auto?.launchedAccountLabel?.(after)?.label?.trim() ||
+      auto?.usableStartAccount?.(after, context.now())?.label?.trim()
     if (!label) {
       return
     }
