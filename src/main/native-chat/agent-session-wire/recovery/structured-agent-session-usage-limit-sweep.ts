@@ -40,9 +40,11 @@ export function resolveUsageLimitReadState(args: {
     return undefined
   }
   const record = deps.host.store.getRecord(id)
+  const hold = holds.verdict(id, cut, now)
+  // A usable selection can wake the scheduler, but the card still describes the stopped turn.
   return resolvePublishedUsageLimitState({
     cut,
-    hold: holds.verdict(id, cut, now),
+    hold: holds.usableMoveLabel(id, cut) !== undefined ? { ...hold, resetsAt: cut.resetsAt } : hold,
     cancel: record?.usageLimitContinueCancel,
     attempt: attempts.get(id),
     isEligible: () => eligible(id, cut),
@@ -154,14 +156,9 @@ export function sendSwitchedUsageLimitContinue(args: {
   return sendUsageLimitContinue({
     ...args,
     onAccepted: () => {
-      const automatic = deps.accountSwitch?.wasSwitched(id, switchCut) === true
       deps.accountSwitch?.confirmContinued(id, switchCut)
       holds.clearManualWake(id)
       onContinued?.(id)
-      const label = automatic ? undefined : holds.usableMoveLabel(id, cut)
-      if (label) {
-        void deps.accountSwitch?.noteMoved(id, cut.turnItemId, label)
-      }
     },
     onTerminalFailure: (r) => deps.accountSwitch?.failSwitched(id, switchCut, r)
   })

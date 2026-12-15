@@ -86,6 +86,7 @@ function makeTestHarness(opts: {
     attribute: async () => {},
     withSwitchReset: (_id: string, cut: HostUsageLimitCut) => cut,
     schedulable: () => true,
+    usableMoveLabel: () => undefined,
     askForRelaunchRoom: () => {},
     verdict: (_id: string, cut: HostUsageLimitCut & { resetsAt: number }) => ({
       resetsAt: cut.resetsAt,

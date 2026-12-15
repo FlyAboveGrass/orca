@@ -17,15 +17,7 @@ import type {
   AutomaticSwitchAdapter,
   AutomaticSwitchProvider
 } from '../../../providers/accounts/automatic-switch-adapter'
-import { AGENT_SESSION_TURN_NOTICE_PRESENTATION } from '../../../../shared/agent-session/journal/agent-session-turn-notice'
-import {
-  automaticSwitchMovedToSentence,
-  automaticSwitchNoteClientMessageId
-} from '../../../../shared/agent-session/journal/automatic-switch-note'
-import {
-  createAutomaticSwitchNoteWriter,
-  writeStructuredAgentSessionOrcaNote
-} from '../structured-agent-session-orca-note'
+import { createAutomaticSwitchNoteWriter } from '../structured-agent-session-orca-note'
 import {
   createAccountSwitchVerdicts,
   eligibleAccountSwitchCut
@@ -228,12 +220,8 @@ export function createAccountSwitchController(
             movedAny ||= movedList.some((c) => !verdicts.wasSwitched(c.id, c.cut))
             skipped.delete(provider)
             record(moved)
-            if (active()) {
-              if (auto?.isEnabled() === true) {
-                await notes.writeResult(moved, adapter.label, canNote)
-              } else if (moved.skippedReasons?.length) {
-                await notes.writeResult({ reasons: moved.skippedReasons }, adapter.label, canNote)
-              }
+            if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
+              await notes.writeResult(moved, adapter.label, canNote)
             }
           } else {
             if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {
@@ -252,25 +240,5 @@ export function createAccountSwitchController(
       }
     }
   }
-  const noteMoved = async (id: string, turnItemId: string, label: string): Promise<void> => {
-    if (!label.trim() || !isUsageLimitChatOpen(store, id)) {
-      return
-    }
-    try {
-      await writeStructuredAgentSessionOrcaNote(
-        host,
-        id,
-        automaticSwitchNoteClientMessageId(turnItemId),
-        {
-          kind: 'status',
-          text: automaticSwitchMovedToSentence(label),
-          tone: 'notice',
-          presentation: AGENT_SESSION_TURN_NOTICE_PRESENTATION
-        }
-      )
-    } catch (error) {
-      warn(error)
-    }
-  }
-  return { ...verdicts, begin, noteMoved }
+  return { ...verdicts, begin }
 }

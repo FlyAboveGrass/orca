@@ -113,7 +113,7 @@ export function createAutomaticSwitchNoteWriter(
   onError: (error: unknown) => void
 ) {
   const noted = new Map<string, { id: string; text: string }>()
-  const pendingMoved = new Map<
+  const pendingReasons = new Map<
     string,
     { id: string; cut: HostUsageLimitCut; text: string; hop?: number }
   >()
@@ -154,11 +154,11 @@ export function createAutomaticSwitchNoteWriter(
           noted.delete(key)
         }
       }
-      for (const [key, entry] of pendingMoved) {
+      for (const [key, entry] of pendingReasons) {
         if (!isOpen(entry.id)) {
-          pendingMoved.delete(key)
+          pendingReasons.delete(key)
         } else if (canWrite() && (await write(entry.id, entry.cut, entry.text, entry.hop))) {
-          pendingMoved.delete(key)
+          pendingReasons.delete(key)
         }
       }
     },
@@ -167,54 +167,24 @@ export function createAutomaticSwitchNoteWriter(
       label: string,
       canWriteReason: (cut: AutomaticAccountSwitchCut) => boolean
     ): Promise<boolean> => {
-      if (!('reasons' in result)) {
-        const text =
-          result.movedFrom && result.movedTo
-            ? automaticAccountSwitchOnwardMovedText(result.movedFrom, result.movedTo)
-            : result.movedTo
-              ? automaticSwitchMovedToSentence(result.movedTo)
-              : `Switched this host to the next ${label} account automatically.`
-        for (const cut of result.handled?.length ? result.handled : [result]) {
-          if (isOpen(cut.id)) {
-            const key = noteKey(cut.id, cut.cut, result.hop)
-            if (await write(cut.id, cut.cut, text, result.hop)) {
-              pendingMoved.delete(key)
+      // A failed sign-in during a continuation has its own per-hop notice.
+      if (!('reasons' in result) && result.movedFrom && result.movedTo) {
+        const text = automaticAccountSwitchOnwardMovedText(result.movedFrom, result.movedTo)
+        for (const { id, cut } of result.handled?.length ? result.handled : [result]) {
+          if (isOpen(id)) {
+            const key = noteKey(id, cut, result.hop)
+            if (await write(id, cut, text, result.hop)) {
+              pendingReasons.delete(key)
             } else {
-              pendingMoved.set(key, {
-                id: cut.id,
-                cut: cut.cut,
-                text,
-                ...(result.hop !== undefined ? { hop: result.hop } : {})
-              })
+              pendingReasons.set(key, { id, cut, text, hop: result.hop })
             }
           }
         }
-        for (const { cut, reason, onwardFrom, hop, profiles } of result.skippedReasons ?? []) {
-          if (canWriteReason(cut)) {
-            const text = onwardFrom
-              ? automaticAccountSwitchOnwardStoppedText(onwardFrom, label)
-              : automaticAccountSwitchReasonText(reason, label, profiles)
-            const wrote = await write(cut.id, cut.cut, text, hop)
-            if (onwardFrom || reason === 'stays-on-profile') {
-              const key = noteKey(cut.id, cut.cut, hop)
-              if (wrote) {
-                pendingMoved.delete(key)
-              } else {
-                pendingMoved.set(key, {
-                  id: cut.id,
-                  cut: cut.cut,
-                  text,
-                  ...(hop !== undefined ? { hop } : {})
-                })
-              }
-            }
-          }
-        }
-        return true
       }
+      const reasons = 'reasons' in result ? result.reasons : (result.skippedReasons ?? [])
       // A cut still waiting has no reason yet, so the sweep must not back off from it.
-      let ok = !result.deferred?.length
-      for (const { cut, reason, onwardFrom, hop, profiles } of result.reasons) {
+      let ok = !('reasons' in result && result.deferred?.length)
+      for (const { cut, reason, onwardFrom, hop, profiles } of reasons) {
         if (canWriteReason(cut)) {
           const text = onwardFrom
             ? automaticAccountSwitchOnwardStoppedText(onwardFrom, label)
@@ -223,9 +193,9 @@ export function createAutomaticSwitchNoteWriter(
           if (onwardFrom || reason === 'stays-on-profile') {
             const key = noteKey(cut.id, cut.cut, hop)
             if (wrote) {
-              pendingMoved.delete(key)
+              pendingReasons.delete(key)
             } else {
-              pendingMoved.set(key, {
+              pendingReasons.set(key, {
                 id: cut.id,
                 cut: cut.cut,
                 text,

@@ -49,7 +49,10 @@ it('leaves transcript untouched on account switch while auto-continue is off, an
       false
     )
     expect(store.getRecord(SESSION)?.launchedAccount?.accountHome).toEqual(homeA)
-    expect(await journal.reads.usageLimitCut()).not.toBeNull()
+    const cut = await journal.reads.usageLimitCut()
+    expect(cut).not.toBeNull()
+    const state = host.usageLimitContinue.readState(SESSION, cut)
+    expect(state?.continueAt ?? state?.resetsAt).toBe(RESET)
 
     // User sends next message: move commits on turn start, divider lands before the user message, limit cut clears.
     const sent = rig.send('Keep going on Personal')
