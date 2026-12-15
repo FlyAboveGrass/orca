@@ -135,6 +135,8 @@ export type StructuredAgentSessionProviderChild = StructuredAgentSessionProvider
   readonly launchedAt?: number
   /** Provider manual-switch floor captured at acquire time (finite only when auto-switch was on). */
   readonly manualSwitchFloor?: number
+  /** Latched once a later manual choice or account removal advances past this child's launch. */
+  manualSwitchRetired?: boolean
   /** The launch source that may publish observations for this child. */
   readonly catalogSource?: AgentModelCatalogSource
   /** Read adapter-held sends at each decision. */
@@ -231,7 +233,7 @@ export type StructuredAgentSessionHostDeps = {
   usageLimitAutoContinue?: usageLimitAccounts.UsageLimitAccountSwitching & {
     isEnabled: () => boolean
     isAccountSwitchingEnabled?: () => boolean
-    subscribe: (changed: () => void) => () => void
+    subscribe: (changed: (updates?: Record<string, unknown>) => void) => () => void
     isWorkspaceAsleep: (workspaceId: string, hostId?: ExecutionHostId) => boolean
     /** The hold scope of a launch at `home` and its polled usage; undefined when it can't hold. */
     accountUsage?: (

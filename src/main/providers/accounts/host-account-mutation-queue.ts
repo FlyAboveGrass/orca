@@ -20,6 +20,10 @@ type HostSelectionSettings = Partial<
     | 'activeCodexManagedAccountIdsByRuntime'
   >
 >
+type ManagedAccountsSettings = {
+  claudeManagedAccounts?: readonly { id: string }[]
+  codexManagedAccounts?: readonly { id: string }[]
+}
 
 export function markManagedAccountSignedOut<
   T extends { id: string; lastAuthenticatedAt: number; signedOutAt?: number }
@@ -50,6 +54,15 @@ export function hostSelectionId(
         null)
 }
 
+function managedAccountIds(
+  provider: OrderedAccountProvider,
+  settings: ManagedAccountsSettings
+): string[] {
+  const accounts =
+    provider === 'claude' ? settings.claudeManagedAccounts : settings.codexManagedAccounts
+  return accounts?.map((account) => account.id) ?? []
+}
+
 const KEY = 'accounts'
 
 /** Serializes one provider's account changes and keeps a person's apart from the automatic switch's. */
@@ -59,7 +72,7 @@ export class HostAccountMutationQueue {
   constructor(
     private readonly provider: OrderedAccountProvider,
     private readonly store: {
-      getSettings: () => HostSelectionSettings & FloorSettings
+      getSettings: () => HostSelectionSettings & FloorSettings & ManagedAccountsSettings
       updateSettings: (patch: FloorSettings) => unknown
     },
     /** Whether a saved account runs on the System default login, which then holds its mark. */
@@ -69,19 +82,23 @@ export class HostAccountMutationQueue {
   readonly idle = (): boolean => !this.queue.has(KEY)
 
   /** A person's change (pick, add, sign in again, remove). When it leaves the host on another
-   *  account, quota stops up to then no longer switch it: only a later stop may override it. */
+   *  account or removes an account, quota stops up to then no longer switch it: only a later stop may override it. */
   person<T>(change: () => Promise<T>): Promise<T> {
     return runKeyedSerializedOperation(this.queue, KEY, async () => {
-      const before = hostSelectionId(this.provider, this.store.getSettings())
+      const beforeSettings = this.store.getSettings()
+      const before = hostSelectionId(this.provider, beforeSettings)
+      const beforeIds = managedAccountIds(this.provider, beforeSettings)
       try {
         return await change()
       } finally {
         const settings = this.store.getSettings()
         const picked = hostSelectionId(this.provider, settings)
-        if (picked !== before) {
+        const afterIds = new Set(managedAccountIds(this.provider, settings))
+        const removed = beforeIds.some((id) => !afterIds.has(id))
+        if (picked !== before || removed) {
           this.store.updateSettings({
             ...dismissAutomaticAccountSwitchCuts(settings, [this.provider]),
-            ...this.pickedAccountMarkCleared(settings, picked)
+            ...(picked !== before ? this.pickedAccountMarkCleared(settings, picked) : null)
           })
         }
       }

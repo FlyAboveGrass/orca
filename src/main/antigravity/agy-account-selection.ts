@@ -10,7 +10,6 @@ type SelectionChangedListener = (
 ) => void
 type Vault = {
   selectedAccountId: string | null
-  pendingAutomaticSelection?: string
   accounts: readonly {
     id: string
     email: string | null
@@ -48,13 +47,21 @@ export class AgyAccountSelection {
   private stuck: string | null = null
   // A selection whose native drift repair wrote the credential but failed readback before cleanup ran.
   private pendingRepair: { accountId: string; from: string | null } | null = null
-  // Tracks the target written in `pendingAutomaticSelection` so its commit carries automatic origin.
-  private pendingAutomaticSelection: string | null = null
+  // Target account ID of an active guarded automatic selection commit.
+  private automaticSelectionId: string | null = null
+
+  /** Marks an in-flight guarded host selection commit so listeners know its origin is automatic. */
+  async runAutomatic<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+    this.automaticSelectionId = accountId
+    try {
+      return await run()
+    } finally {
+      void (this.automaticSelectionId === accountId && (this.automaticSelectionId = null))
+    }
+  }
 
   /** How the selection is read before anything noted it. */
-  readWith(read: () => Promise<unknown>): void {
-    this.readVault = read
-  }
+  readWith = (read: () => Promise<unknown>): void => void (this.readVault = read)
 
   /** The vault as the host's account service last read or wrote it. */
   note(vault: Vault): void {
@@ -90,10 +97,7 @@ export class AgyAccountSelection {
     )
     const before = this.selected
     const automatic =
-      vault.selectedAccountId !== null &&
-      this.pendingAutomaticSelection === vault.selectedAccountId &&
-      vault.pendingAutomaticSelection === undefined
-    this.pendingAutomaticSelection = vault.pendingAutomaticSelection ?? null
+      vault.selectedAccountId !== null && this.automaticSelectionId === vault.selectedAccountId
     this.selected = vault.selectedAccountId
     if (before !== undefined && before !== vault.selectedAccountId) {
       this.stuck = this.pendingRepair = null

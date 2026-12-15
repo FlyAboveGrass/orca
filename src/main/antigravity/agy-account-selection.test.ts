@@ -123,13 +123,14 @@ it('never waits on an agy whose login no saved account names before putting the 
   expect(restore).toHaveBeenCalledOnce()
 })
 
-it('marks pendingAutomaticSelection commits as automatic and manual selections as non-automatic', () => {
+it('marks runAutomatic commits as automatic and manual selections as non-automatic', async () => {
   const selection = new AgyAccountSelection()
   const origins: (boolean | undefined)[] = []
   selection.onChanged((_committed, details) => origins.push(details?.automatic))
   selection.note(vault('a'))
-  selection.note({ ...vault('a'), pendingAutomaticSelection: 'b' })
-  selection.note(vault('b'))
+  await selection.runAutomatic('b', async () => {
+    selection.note(vault('b'))
+  })
   selection.note(vault('a'))
   expect(origins).toEqual([true, undefined])
 })

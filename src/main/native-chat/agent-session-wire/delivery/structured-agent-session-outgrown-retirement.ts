@@ -70,17 +70,27 @@ function childStaysOnAutomaticAccountSwitch(
   sessionId: string,
   child: StructuredAgentSessionProviderChild | null | undefined
 ): boolean {
-  const record = child ? deps.store.getRecord(sessionId) : null
+  if (!child || child.manualSwitchRetired) {
+    return false
+  }
+  const record = deps.store.getRecord(sessionId)
   const floor =
-    record && record.location.wslDistro === null
+    record &&
+    record.location.executionHostId === deps.store.hostId &&
+    record.location.wslDistro === null
       ? deps.usageLimitAutoContinue?.automaticSwitchAdapters?.get(record.provider)?.after()
       : undefined
-  return (
-    floor !== undefined &&
-    Number.isFinite(floor) &&
-    (child!.manualSwitchFloor === undefined || floor <= child!.manualSwitchFloor) &&
-    (child!.launchedAt === undefined || floor <= child!.launchedAt)
-  )
+  if (floor === undefined || !Number.isFinite(floor)) {
+    return false
+  }
+  if (
+    (child.manualSwitchFloor !== undefined && floor > child.manualSwitchFloor) ||
+    (child.launchedAt !== undefined && floor > child.launchedAt)
+  ) {
+    child.manualSwitchRetired = true
+    return false
+  }
+  return true
 }
 
 function childAccountReads(deps: AccountReadsDeps, sessionId: string) {

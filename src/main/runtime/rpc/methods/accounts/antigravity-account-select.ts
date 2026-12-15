@@ -72,7 +72,14 @@ export async function applyAntigravityAccountSelection(
     switched.wroteNative = details?.wroteNative === true
   }
   const rateLimits = runtime.getUsageRateLimits?.()
-  const state = await service.selectAccount(accountId, wrote, guard).catch((error: unknown) => {
+  const automaticHost =
+    target.runtime === 'host' &&
+    guard !== undefined &&
+    !AGY_HOST_SELECTION.hasPendingRepair(accountId)
+  const runSelect = () => service.selectAccount(accountId, wrote, guard)
+  const state = await (
+    automaticHost ? AGY_HOST_SELECTION.runAutomatic(accountId, runSelect) : runSelect()
+  ).catch((error: unknown) => {
     const from = switched.previous
     if (from !== undefined) {
       if (target.runtime === 'host') {

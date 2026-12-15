@@ -176,7 +176,9 @@ export async function sendDueUsageLimitContinues(args: {
   }
   const admitted: { id: string; cut: UsageLimitContinueSendCut }[] = []
   for (const next of due) {
-    if (admitted.length >= USAGE_LIMIT_CONTINUE_SENDS_PER_PASS) {
+    if (
+      (inFlightSends ? inFlightSends.size : admitted.length) >= USAGE_LIMIT_CONTINUE_SENDS_PER_PASS
+    ) {
       break
     }
     if (inFlightSends?.has(next.id)) {

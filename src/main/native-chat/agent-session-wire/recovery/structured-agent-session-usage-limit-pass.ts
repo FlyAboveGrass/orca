@@ -4,6 +4,52 @@ import { openUsageLimitChats } from './structured-agent-session-usage-limit-disp
 import type { UsageLimitProviderTracker } from './structured-agent-session-usage-limit-providers'
 import type { UsageLimitTrackedAttempt as Attempt } from './structured-agent-session-usage-limit-send'
 
+const ACCOUNT_SETTINGS_KEYS = new Set([
+  'activeClaudeManagedAccountId',
+  'activeClaudeManagedAccountIdsByRuntime',
+  'claudeManagedAccounts',
+  'activeCodexManagedAccountId',
+  'activeCodexManagedAccountIdsByRuntime',
+  'codexManagedAccounts',
+  'accountCooldowns',
+  'automaticAccountSwitchFloors',
+  'providerAccountOrder',
+  'pausedAccounts',
+  'antigravityChatAuth'
+])
+
+export const hasAccountSettingsChange = (updates?: Record<string, unknown>): boolean =>
+  !updates || Object.keys(updates).some((key) => ACCOUNT_SETTINGS_KEYS.has(key))
+
+export function subscribeUsageLimitSettings(args: {
+  subscribe: ((listener: (updates?: Record<string, unknown>) => void) => () => void) | undefined
+  enabled: () => boolean
+  switchingOn: () => boolean
+  onEnabledChanged: () => void
+  onDisabled: () => void
+  onPublish: () => void
+  onMaybeAccountsChanged?: () => void
+}): (() => void) | undefined {
+  let prev = `${args.enabled()}:${args.switchingOn()}`
+  return args.subscribe?.((updates) => {
+    const enabled = args.enabled()
+    const switching = args.switchingOn()
+    const next = `${enabled}:${switching}`
+    if (next !== prev) {
+      if (prev.startsWith('true:') !== enabled) {
+        args.onEnabledChanged()
+      }
+      prev = next
+      if (!enabled || !switching) {
+        args.onDisabled()
+      }
+      args.onPublish()
+    } else if (hasAccountSettingsChange(updates)) {
+      args.onMaybeAccountsChanged?.()
+    }
+  })
+}
+
 /** Tracks held usage-limited chats and wakes only those sessions on account changes or expiry. */
 export class UsageLimitHeldWakes {
   readonly sessionPasses = new Map<string, Promise<boolean>>()
@@ -51,10 +97,11 @@ export class UsageLimitHeldWakes {
     rerun: boolean
   ): void {
     if (result.movedAny) {
+      const held = this.heldIds()
       result.movedProviders.forEach((p) =>
         this.heldIds(p).forEach((id) => this.pendingHoldIds.add(id))
       )
-      claimed.forEach((id) => this.heldIds().has(id) && this.pendingHoldIds.add(id))
+      claimed.forEach((id) => held.has(id) && this.pendingHoldIds.add(id))
     }
     void (rerun && result.discardedIds.forEach((id) => this.pendingHoldIds.add(id)))
   }
@@ -109,10 +156,12 @@ export class UsageLimitHeldWakes {
     }
     const { deps, cold, runScoped } = this.ctx
     const visible = openUsageLimitChats(deps.host.store)
-    const unread = visible.filter((id) => !deps.sessions.has(id) && !cold.has(id))
     await this.discoverCold(visible)
+    if (!this.ctx.canRun()) {
+      return
+    }
     const ids = this.heldIds()
-    unread.forEach((id) => cold.has(id) && ids.add(id))
+    cold.cutIds().forEach((id) => ids.add(id))
     await (ids.size > 0 ? runScoped(ids) : undefined)
   }
 

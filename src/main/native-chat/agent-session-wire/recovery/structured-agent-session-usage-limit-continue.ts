@@ -136,18 +136,16 @@ export class StructuredAgentSessionUsageLimitContinue {
     clearInterval(this.timer)
     this.stopSettings?.()
     this.stopAccounts?.()
-    for (const c of [
+    ;[
       this.wakes,
       this.limitedProviders,
       this.limitReached,
       this.cold,
       this.attempts,
       this.restarts,
-      this.holds
-    ]) {
-      c.clear()
-    }
-    this.deps.accountSwitch?.clear()
+      this.holds,
+      this.deps.accountSwitch
+    ].forEach((c) => c?.clear())
   }
 
   private noteLimitReached = (id: string, read: HostUsageLimitCut | null): void => {
@@ -197,9 +195,7 @@ export class StructuredAgentSessionUsageLimitContinue {
   }
 
   isSessionCachedOrLoaded = (id: string): boolean => this.deps.sessions.has(id) || this.cold.has(id)
-
   private core = () => [this.deps, this.cold, this.holds, this.attempts] as const
-
   readCleanupUsageLimitWait = (id: string, options?: { signal?: AbortSignal }) =>
     readCleanupUsageLimitWaitForController(
       id,
@@ -267,8 +263,7 @@ export class StructuredAgentSessionUsageLimitContinue {
           void ((this.waitingWakes += d) === 0 && d < 0 && this.wakes.flushPending())
       })
     )
-    this.wakeChain = next.catch(() => {})
-    return next
+    return ((this.wakeChain = next.catch(() => {})), next)
   }
 
   private async runPass(
@@ -290,12 +285,14 @@ export class StructuredAgentSessionUsageLimitContinue {
     if (claimed.length === 0) {
       return false
     }
-    const pass = (async () => {
+    const pass = (async (resetHoldCaches: boolean) => {
       try {
         const result = await runUsageLimitContinueSweep({
           ...this.sweepBase(),
           candidates: claimed,
-          scopedIds: scopedIds ? new Set(claimed) : undefined,
+          scopedIds: new Set(claimed),
+          publishAll: !scopedIds,
+          resetHoldCaches,
           inFlightSends: this.wakes.inFlightSends,
           onContinued: continued ? (id) => continued.add(id) : undefined,
           onDeferredSwitchWake: (ids) => ids.forEach((id) => this.wakes.wakeForHold(id))
@@ -314,7 +311,7 @@ export class StructuredAgentSessionUsageLimitContinue {
           (id) => this.wakes.sessionPasses.get(id) === pass && this.wakes.sessionPasses.delete(id)
         )
       }
-    })()
+    })(this.wakes.sessionPasses.size === 0)
     claimed.forEach((id) => this.wakes.sessionPasses.set(id, pass))
     const discarded = await pass
     if (chainFollowUp && this.waitingWakes === 0) {

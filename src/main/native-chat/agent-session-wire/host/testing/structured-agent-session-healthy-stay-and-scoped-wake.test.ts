@@ -139,6 +139,7 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
   let claudeAccount = 'a'
   let codexAccount = 'a'
   let notifyAccounts: ((provider?: string) => void) | undefined
+  let notifySettings: ((updates?: Record<string, unknown>) => void) | undefined
   const claudeSwitchStarted = Promise.withResolvers<void>()
   const releaseClaudeSwitch = Promise.withResolvers<void>()
   let codexSwitches = 0
@@ -159,7 +160,12 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
       isAccountSwitchingEnabled: () => true,
       isAutomaticAccountSwitchingOn: () => true,
       isWorkspaceAsleep: () => false,
-      subscribe: () => () => {},
+      subscribe: (listener) => {
+        notifySettings = listener
+        return () => {
+          notifySettings = undefined
+        }
+      },
       subscribeAccounts: (listener) => {
         notifyAccounts = listener
         return () => {
@@ -287,11 +293,18 @@ it('wakes only held sessions on account changes and isolates a stuck provider sw
     await eventually(() => expect(codexAccount).toBe('b'))
     expect(codexSwitches).toBe(1)
 
-    // Account change notification wakes only held IDs; healthy session journal is never swept.
+    // Account change and unrelated settings updates wake only held IDs; healthy session is never swept.
     healthyReads.mockClear()
     notifyAccounts?.('codex')
+    notifySettings?.({ theme: 'dark' })
     await new Promise((r) => setTimeout(r, 40))
     expect(healthyReads).not.toHaveBeenCalled()
+    expect(codexSwitches).toBe(1)
+
+    // An unscoped tick while Claude's switch is still in flight must not resolve Claude as 'stays'.
+    const claudeCut = await claudeJournal.reads.usageLimitCut()
+    await host.usageLimitContinue.tick()
+    expect(host.usageLimitContinue.switchHoldsEnd(SESSION, claudeCut)).toBeTruthy()
 
     releaseClaudeSwitch.resolve()
     healthyReads.mockRestore()

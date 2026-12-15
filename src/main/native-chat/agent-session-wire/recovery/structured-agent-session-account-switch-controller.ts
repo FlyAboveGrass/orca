@@ -233,6 +233,41 @@ export function createAccountSwitchController(
                 warn(error)
                 return undefined
               })
+            const moved = result && !('reasons' in result) ? result : undefined
+            const decided = takeDeferredSwitchCuts(result, candidates, candidateKeys, deferredKeys)
+            trackChatAccountSwitchAttempt(provider, store.hostId, decided, result, failed)
+            const canNote = (cut: AutomaticAccountSwitchCut) =>
+              cut.cut.turnEndedAt > adapter.after() && isCurrent(cut)
+            const wroteReasons =
+              result && 'reasons' in result && active()
+                ? await notes.writeResult(result, adapter.label, canNote)
+                : true
+            if (moved) {
+              const movedList = moved.handled?.length ? moved.handled : [moved]
+              if (movedList.some((c) => !verdicts.wasSwitched(c.id, c.cut))) {
+                movedAny = true
+                adapters.forEach((reg, key) => reg === adapter && movedProviders.add(key))
+              }
+              skipped.delete(provider)
+              record(moved)
+              if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
+                await notes.writeResult(moved, adapter.label, canNote)
+              }
+            } else {
+              if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {
+                skipped.set(provider, {
+                  stamp,
+                  until: now + (failed ? FAILURE_SKIP_MS : UNCHANGED_SKIP_MS)
+                })
+              }
+              verdicts.recordCandidates(
+                decided,
+                undefined,
+                isMovedBySwitch,
+                processedKeys,
+                released
+              )
+            }
           } finally {
             inFlightAdapters.delete(adapter)
             const queued = deferredByAdapter.get(adapter)
@@ -240,35 +275,6 @@ export function createAccountSwitchController(
             if (queued?.size && active()) {
               onDeferredWake?.(queued)
             }
-          }
-          const moved = result && !('reasons' in result) ? result : undefined
-          const decided = takeDeferredSwitchCuts(result, candidates, candidateKeys, deferredKeys)
-          trackChatAccountSwitchAttempt(provider, store.hostId, decided, result, failed)
-          const canNote = (cut: AutomaticAccountSwitchCut) =>
-            cut.cut.turnEndedAt > adapter.after() && isCurrent(cut)
-          const wroteReasons =
-            result && 'reasons' in result && active()
-              ? await notes.writeResult(result, adapter.label, canNote)
-              : true
-          if (moved) {
-            const movedList = moved.handled?.length ? moved.handled : [moved]
-            if (movedList.some((c) => !verdicts.wasSwitched(c.id, c.cut))) {
-              movedAny = true
-              adapters.forEach((reg, key) => reg === adapter && movedProviders.add(key))
-            }
-            skipped.delete(provider)
-            record(moved)
-            if (active() && (moved.skippedReasons?.length || moved.movedFrom)) {
-              await notes.writeResult(moved, adapter.label, canNote)
-            }
-          } else {
-            if (wroteReasons && adapter.idle() && (failed || adapter.after() === currentAfter)) {
-              skipped.set(provider, {
-                stamp,
-                until: now + (failed ? FAILURE_SKIP_MS : UNCHANGED_SKIP_MS)
-              })
-            }
-            verdicts.recordCandidates(decided, undefined, isMovedBySwitch, processedKeys, released)
           }
         }
         await Promise.all(switchBatches(adapters, cuts).map(runBatch))
